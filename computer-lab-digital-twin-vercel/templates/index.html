@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Computer Lab Digital Twin</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<style>
+:root{--bg:#08111f;--panel:#101d30;--line:#263750;--text:#edf4ff;--muted:#9fb0c8;--blue:#55a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px Inter,system-ui,Arial,sans-serif}
+header{height:70px;display:flex;align-items:center;justify-content:space-between;padding:0 24px;border-bottom:1px solid var(--line);background:#0c1728}
+.brand{font-size:18px;font-weight:750;letter-spacing:.2px}.brand span{color:var(--blue)}.sub{color:var(--muted);font-size:12px;margin-top:3px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding:16px;height:calc(100vh - 70px)}
+.viewer,.side{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden;min-height:0}
+.viewer{position:relative}.viewer-head{position:absolute;z-index:2;top:16px;left:18px;right:18px;display:flex;justify-content:space-between;align-items:center;pointer-events:none}
+.viewer-head>*{pointer-events:auto}.pill{background:#172943;border:1px solid #304866;border-radius:30px;padding:8px 12px;color:#cfe4ff;font-size:12px}
+#scene{width:100%;height:100%;display:block;cursor:grab}.hint{position:absolute;bottom:14px;left:16px;color:#a9bad1;background:#0b1728dd;border:1px solid var(--line);padding:8px 11px;border-radius:9px;font-size:11px}
+.side{padding:18px;overflow:auto}.side h2{font-size:16px;margin:0 0 5px}.muted{color:var(--muted)}.stats{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:16px 0}
+.stat{background:#0b1728;border:1px solid var(--line);border-radius:12px;padding:12px}.stat strong{font-size:22px;display:block;margin-top:4px}.stat small{color:var(--muted)}
+.legend{display:flex;flex-wrap:wrap;gap:9px;margin:12px 0 18px}.dot{width:8px;height:8px;display:inline-block;border-radius:50%;margin-right:5px}
+.pc-list{display:flex;flex-direction:column;gap:7px}.pc{display:flex;align-items:center;justify-content:space-between;background:#0b1728;border:1px solid var(--line);border-radius:10px;padding:10px 11px;cursor:pointer}.pc:hover,.pc.selected{border-color:var(--blue);background:#12243b}.pc small{color:var(--muted);display:block;margin-top:3px}.status{font-size:10px;text-transform:uppercase;letter-spacing:.6px}
+button{border:0;border-radius:9px;padding:9px 12px;color:white;background:#2469b2;cursor:pointer;font-weight:650}button:hover{filter:brightness(1.15)}button.secondary{background:#263750}button.danger{background:#8f3441}
+.actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}.detail{margin-top:16px;padding:13px;background:#0b1728;border:1px solid var(--line);border-radius:12px}.detail h3{margin:0 0 8px;font-size:14px}.detail p{color:var(--muted);margin:5px 0}
+#toast{position:absolute;bottom:18px;right:18px;background:#122b43;border:1px solid #315578;padding:10px 14px;border-radius:10px;display:none;z-index:4}
+@media(max-width:850px){main{height:auto;min-height:calc(100vh - 70px);grid-template-columns:1fr}.viewer{height:58vh;min-height:390px}.side{overflow:visible}}
+</style>
+</head>
+<body>
+<header><div><div class="brand">Computer Lab <span>Digital Twin</span></div><div class="sub">Interactive 3D lab monitoring dashboard</div></div><div class="pill" id="connection">Connecting…</div></header>
+<main>
+<section class="viewer">
+ <div class="viewer-head"><span class="pill">3D Lab View · 15 Workstations</span><button id="refresh">Refresh simulation</button></div>
+ <canvas id="scene"></canvas><div class="hint">Drag to rotate · Scroll to zoom · Click a workstation to manage it</div><div id="toast"></div>
+</section>
+<aside class="side">
+ <h2>Lab overview</h2><div class="muted">Current simulated workstation status</div>
+ <div class="stats">
+  <div class="stat"><small>Total systems</small><strong id="total">15</strong></div>
+  <div class="stat"><small>Active</small><strong id="active">0</strong></div>
+  <div class="stat"><small>Maintenance</small><strong id="maintenance">0</strong></div>
+  <div class="stat"><small>Issues</small><strong id="issues">0</strong></div>
+ </div>
+ <div class="legend">
+  <span><i class="dot" style="background:#22c55e"></i>Active</span>
+  <span><i class="dot" style="background:#64748b"></i>Inactive</span>
+  <span><i class="dot" style="background:#facc15"></i>Maintenance</span>
+  <span><i class="dot" style="background:#ef4444"></i>Broken</span>
+ </div>
+ <h2>Workstations</h2><div class="muted" style="margin:5px 0 10px">Select a computer from the list or 3D scene.</div>
+ <div class="pc-list" id="pc-list"></div>
+ <div class="detail" id="details"><h3>No workstation selected</h3><p>Select a workstation to view its details and controls.</p></div>
+</aside>
+</main>
+<script>
+const API = "";
+const colors = {active:0x22c55e,inactive:0x64748b,maintenance:0xfacc15,broken:0xef4444};
+let computers = {}, meshes = {}, selectedId = null, scene, camera, renderer, raycaster, pointer;
+const canvas = document.getElementById("scene");
+
+function toast(message){const el=document.getElementById("toast");el.textContent=message;el.style.display="block";clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.style.display="none",2600)}
+function statusColor(status){return colors[status] ?? 0x55a6ff}
+function updateStats(){
+ const values=Object.values(computers);
+ document.getElementById("total").textContent=values.length;
+ document.getElementById("active").textContent=values.filter(x=>x.status==="active").length;
+ document.getElementById("maintenance").textContent=values.filter(x=>x.status==="maintenance").length;
+ document.getElementById("issues").textContent=values.filter(x=>x.status==="broken").length;
+}
+function renderList(){
+ const list=document.getElementById("pc-list");list.innerHTML="";
+ Object.values(computers).forEach(c=>{
+  const el=document.createElement("div");el.className="pc"+(selectedId===c.id?" selected":"");
+  el.innerHTML=`<div><b>${c.id}</b><small>Row ${Math.round((c.position.z+7)/7)+1} · Workstation</small></div><span class="status" style="color:#${statusColor(c.status).toString(16).padStart(6,"0")}">${c.status}</span>`;
+  el.onclick=()=>selectComputer(c.id);list.appendChild(el);
+ });
+}
+function selectComputer(id){
+ selectedId=id;const c=computers[id];if(!c)return;
+ document.getElementById("details").innerHTML=`<h3>${c.id}</h3><p>Type: ${c.type}</p><p>Status: <b>${c.status.toUpperCase()}</b></p><p>Position: X ${c.position.x}, Z ${c.position.z}</p><p>Last updated: ${c.last_updated||"—"}</p>
+ <div class="actions">
+ <button onclick="setStatus('active')">Turn on</button><button class="secondary" onclick="setStatus('inactive')">Turn off</button>
+ <button class="secondary" onclick="setStatus('maintenance')">Maintenance</button><button class="danger" onclick="setStatus('broken')">Mark broken</button>
+ </div>`;
+ renderList();highlightSelected();
+}
+function highlightSelected(){Object.entries(meshes).forEach(([id,obj])=>{obj.scale.setScalar(id===selectedId?1.06:1)})}
+async function loadData(){
+ const r=await fetch(`${API}/api/lab_data`);if(!r.ok)throw new Error("API request failed");computers=await r.json();
+ document.getElementById("connection").textContent="API connected";updateStats();renderList();buildComputers();
+ if(selectedId&&computers[selectedId])selectComputer(selectedId);
+}
+async function setStatus(status){
+ if(!selectedId)return;
+ const r=await fetch(`${API}/api/update_computer_status`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({compId:selectedId,newStatus:status})});
+ const data=await r.json();if(!r.ok||!data.success)throw new Error(data.message||"Update failed");
+ await loadData();toast(data.message);
+}
+async function refreshSimulation(){
+ const r=await fetch(`${API}/api/lab/refresh`,{method:"POST"});if(!r.ok)throw new Error("Refresh failed");
+ await loadData();toast("Simulated lab metrics refreshed");
+}
+document.getElementById("refresh").onclick=()=>refreshSimulation().catch(e=>toast(e.message));
+
+function init3D(){
+ scene=new THREE.Scene();scene.background=new THREE.Color(0x0b1728);
+ camera=new THREE.PerspectiveCamera(55,1,.1,500);camera.position.set(0,24,38);camera.lookAt(0,0,0);
+ renderer=new THREE.WebGLRenderer({canvas,antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+ scene.add(new THREE.HemisphereLight(0xc6e3ff,0x243044,2));
+ const light=new THREE.DirectionalLight(0xffffff,2);light.position.set(10,25,15);scene.add(light);
+ const floor=new THREE.Mesh(new THREE.PlaneGeometry(48,34),new THREE.MeshStandardMaterial({color:0x17283d,roughness:.9}));
+ floor.rotation.x=-Math.PI/2;floor.position.y=-.05;scene.add(floor);
+ const grid=new THREE.GridHelper(48,24,0x38516d,0x243b55);grid.position.y=.01;scene.add(grid);
+ raycaster=new THREE.Raycaster();pointer=new THREE.Vector2();
+ let dragging=false,lastX=0,lastY=0;
+ canvas.addEventListener("pointerdown",e=>{dragging=true;lastX=e.clientX;lastY=e.clientY;canvas.setPointerCapture(e.pointerId)});
+ canvas.addEventListener("pointerup",()=>dragging=false);
+ canvas.addEventListener("pointermove",e=>{if(dragging){scene.rotation.y+=(e.clientX-lastX)*.006;scene.rotation.x=Math.max(-.35,Math.min(.35,scene.rotation.x+(e.clientY-lastY)*.003));lastX=e.clientX;lastY=e.clientY}});
+ canvas.addEventListener("wheel",e=>{camera.position.multiplyScalar(e.deltaY>0?1.06:.94);camera.position.clampLength(18,85);},{passive:true});
+ canvas.addEventListener("click",e=>{
+  const rect=canvas.getBoundingClientRect();pointer.x=((e.clientX-rect.left)/rect.width)*2-1;pointer.y=-((e.clientY-rect.top)/rect.height)*2+1;
+  raycaster.setFromCamera(pointer,camera);const hits=raycaster.intersectObjects(Object.values(meshes),true);
+  if(hits.length){let obj=hits[0].object;while(obj&&!obj.userData.computerId)obj=obj.parent;if(obj)selectComputer(obj.userData.computerId)}
+ });
+ window.addEventListener("resize",resize);resize();animate();
+}
+function buildComputers(){
+ Object.values(meshes).forEach(m=>scene.remove(m));meshes={};
+ Object.values(computers).forEach(c=>{
+  const group=new THREE.Group();group.position.set(c.position.x,0,c.position.z);group.userData.computerId=c.id;
+  const desk=new THREE.Mesh(new THREE.BoxGeometry(4.5,.45,3),new THREE.MeshStandardMaterial({color:0x79543b,roughness:.8}));desk.position.y=1.25;group.add(desk);
+  for(const x of [-1.9,1.9])for(const z of [-1.1,1.1]){const leg=new THREE.Mesh(new THREE.BoxGeometry(.16,1.25,.16),new THREE.MeshStandardMaterial({color:0x526176}));leg.position.set(x,.62,z);group.add(leg)}
+  const monitor=new THREE.Mesh(new THREE.BoxGeometry(1.8,1.25,.12),new THREE.MeshStandardMaterial({color:0x17202c,metalness:.25,roughness:.4}));monitor.position.set(0,2.25,-.75);group.add(monitor);
+  const screen=new THREE.Mesh(new THREE.PlaneGeometry(1.55,.98),new THREE.MeshBasicMaterial({color:statusColor(c.status)}));screen.position.set(0,2.25,-.68);group.add(screen);
+  const stand=new THREE.Mesh(new THREE.BoxGeometry(.18,.45,.18),new THREE.MeshStandardMaterial({color:0x8a9bb0}));stand.position.set(0,1.8,-.75);group.add(stand);
+  group.traverse(o=>{if(o.isMesh)o.userData.computerId=c.id});scene.add(group);meshes[c.id]=group;
+ });
+ highlightSelected();
+}
+function resize(){const w=canvas.clientWidth,h=canvas.clientHeight;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}
+function animate(){requestAnimationFrame(animate);renderer.render(scene,camera)}
+init3D();loadData().catch(e=>{document.getElementById("connection").textContent="API error";toast(e.message)});
+setInterval(()=>loadData().catch(()=>document.getElementById("connection").textContent="Reconnecting…"),8000);
+</script>
+</body>
+</html>
